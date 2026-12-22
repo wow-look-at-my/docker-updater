@@ -45,9 +45,9 @@ const composeNumberLabel = "com.docker.compose.container-number"
 
 // restorePrevious puts a compose service back on the image old ran.
 //
-// Compose goes first, with pulls off: a service with `pull_policy: always`
-// otherwise fetches the failed image again, moves the tag back onto it, and
-// restarts the failed container. Compose exits 0 for that, so its exit code
+// Compose goes first, with pulls off. A service with `pull_policy: always`
+// otherwise fetches the failed image again and moves the tag back onto it.
+// That restarts the failed container. Compose exits 0 for that, so its exit code
 // proves nothing. The container is inspected instead.
 //
 // When compose does not get there, the container is rebuilt from the config
@@ -118,9 +118,9 @@ func verifyRestored(ctx context.Context, cli DockerClient, info ContainerInfo, i
 }
 
 // restoreFromInspect brings the pre-update container back without compose and
-// returns its ID. The failed container keeps existing under another name until
-// the replacement is created, so a failure here never leaves the service with
-// no container, which no later cycle could see.
+// returns its ID. The failed container is kept under another name until the
+// replacement is created. A failure here then never leaves the service with no
+// container. No later cycle could see such a service.
 func restoreFromInspect(ctx context.Context, cli DockerClient, info ContainerInfo, old types.ContainerJSON, ref string) (string, error) {
 	others, oldPresent, err := replicaContainers(ctx, cli, info)
 	if err != nil {

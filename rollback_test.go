@@ -41,9 +41,7 @@ type hostContainer struct {
 	mounts  []types.MountPoint
 }
 
-// fakeHost models what decides a rollback: where the registry's tag points,
-// where the local tag points, and which image the container runs. Compose on it
-// honors `pull_policy: always`, so it moves the local tag as the real one does.
+// fakeHost is a Docker host whose compose honors `pull_policy: always`.
 type fakeHost struct {
 	registry   string
 	local      string

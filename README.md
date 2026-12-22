@@ -16,7 +16,7 @@ A compose service in image mode is recreated through `docker compose up -d --no-
 
 The recreate can move a container off an image no registry has. Depth: `docs/compose-drift.md`.
 
-A failed update goes back to the image that ran before it, and the updater checks that the old image is running and healthy before it says so. It then holds the failed image instead of taking the service down again every cycle. Depth: `docs/failed-updates.md`.
+A failed update goes back to the image that ran before it. The updater checks that this image is running and healthy before it says so. It then holds the failed image instead of taking the service down again every cycle. Depth: `docs/failed-updates.md`.
 
 An image can ask for `--security-opt` values with the label `docker-updater.security-opt` (space-separated). The replacement gets the missing ones, and they persist. Only a container that binds the Docker socket gets them: it is already root on the host.
 

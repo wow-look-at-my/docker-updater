@@ -11,10 +11,10 @@ import (
 	"time"
 )
 
-// failedImageError marks an update that replaced the container and then
-// failed. An update that failed earlier cost no downtime, so it is not marked
-// and the next cycle may try it again.
-type failedImageError struct{ err error }
+// failedImageError needs a hold.
+type failedImageError struct {
+	err error
+}
 
 func (e *failedImageError) Error() string { return e.err.Error() }
 func (e *failedImageError) Unwrap() error { return e.err }
@@ -33,11 +33,7 @@ type failedImage struct {
 	info ContainerInfo
 }
 
-// failedImages remembers the image each container last failed to update to,
-// keyed by container name. A rollback that works leaves the failed image as
-// the newest one, so without this every cycle takes the service down to try
-// it again. It lives in memory: a restarted updater tries the image once more.
-// The nil value remembers nothing.
+// failedImages is each container's last failed update.
 type failedImages struct {
 	mu      sync.Mutex
 	entries map[string]failedImage
@@ -48,6 +44,8 @@ func newFailedImages() *failedImages {
 }
 
 // record remembers digest when err says the update to it replaced the container.
+// An update that failed earlier cost no downtime, so the next cycle may try it
+// again. A nil f remembers nothing.
 func (f *failedImages) record(info ContainerInfo, digest string, drift *ComposeDrift, err error) {
 	var failed *failedImageError
 	if f == nil || !errors.As(err, &failed) {
@@ -79,8 +77,8 @@ func (f *failedImages) lookup(name, digest string) (failedImage, bool) {
 	return entry, ok && entry.digest == digest
 }
 
-// composeFileHash is the hash of the compose file as this cycle's drift check
-// saw it, or "" when the container has none or the check could not tell.
+// composeFileHash is the hash of the compose file this cycle's drift check saw.
+// It is "" when the check could not tell.
 func composeFileHash(info ContainerInfo, drift *ComposeDrift) string {
 	if drift == nil {
 		return info.Labels[composeConfigHashLabel]

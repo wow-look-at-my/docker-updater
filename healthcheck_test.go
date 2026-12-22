@@ -13,6 +13,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// withRestorable makes cli hand out a new ID for the container a rollback
+// creates, and report that one healthy on the previous image. The rollback
+// inspects what it restored, so a fixture has to model it.
+func withRestorable(cli *mockDocker, imageID string) {
+	create, inspect := cli.containerCreateFn, cli.containerInspectFn
+	creates := 0
+	cli.containerCreateFn = func(ctx context.Context, cfg *container.Config, hc *container.HostConfig, nc *network.NetworkingConfig, p *ocispec.Platform, name string) (container.CreateResponse, error) {
+		creates++
+		resp, err := create(ctx, cfg, hc, nc, p, name)
+		if creates > 1 {
+			resp.ID = "restored90123"
+		}
+		return resp, err
+	}
+	cli.containerInspectFn = func(ctx context.Context, id string) (types.ContainerJSON, error) {
+		if id == "restored90123" {
+			return types.ContainerJSON{ContainerJSONBase: &types.ContainerJSONBase{
+				Image: imageID,
+				State: &types.ContainerState{Running: true, Health: &types.Health{Status: "healthy"}},
+			}}, nil
+		}
+		return inspect(ctx, id)
+	}
+}
+
 func TestRecreateContainerHealthTimeout(t *testing.T) {
 	var stoppedID string
 	inspectCount := 0
@@ -145,6 +170,7 @@ func TestRecreateContainerNoHealthcheckExitRollsBack(t *testing.T) {
 		Name:  "test-app",
 		Image: "nginx:latest",
 	}
+	withRestorable(cli, "sha256:olddigest")
 
 	err := recreateContainer(context.Background(), cli, info, "nginx:latest")
 	require.NotNil(t, err)
@@ -193,6 +219,7 @@ func TestRecreateContainerNoHealthcheckRestartRollsBack(t *testing.T) {
 		Name:  "test-app",
 		Image: "nginx:latest",
 	}
+	withRestorable(cli, "sha256:olddigest")
 
 	err := recreateContainer(context.Background(), cli, info, "nginx:latest")
 	require.NotNil(t, err)
@@ -387,6 +414,7 @@ func TestRecreateContainerRollsBackOnUnhealthy(t *testing.T) {
 		Name:  "test-app",
 		Image: "ghcr.io/org/app:latest",
 	}
+	withRestorable(cli, "sha256:olddigest")
 
 	err := recreateContainer(context.Background(), cli, info, "ghcr.io/org/app:latest")
 	require.NotNil(t, err)

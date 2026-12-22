@@ -129,13 +129,16 @@ func checkAndUpdateImage(ctx context.Context, cli DockerClient, runner composeRu
 	result.Pulled = fetched
 
 	if newDigest == "" {
-		log.Printf("container %s: image up-to-date", info.Name)
-		return result
+		return cfg.failed.upToDate(ctx, cli, info, info.ImageDigest, "image up-to-date", result)
 	}
 
 	result.NewRef = newDigest
 	result.NewCommit, result.NewCommitURL = pulledCommit(ctx, cli, info.Image)
 	log.Printf("container %s: image update available (%s -> %s)", info.Name, shortID(info.ImageDigest), shortID(newDigest))
+
+	if cfg.failed.hold(info, newDigest, &result) {
+		return result
+	}
 
 	if reason := preCheckRefuses(ctx, cli, info); reason != "" {
 		result.Skipped = true
@@ -152,10 +155,12 @@ func checkAndUpdateImage(ctx context.Context, cli DockerClient, runner composeRu
 
 	if err := updateContainer(ctx, cli, runner, info, cfg); err != nil {
 		result.Error = err
+		cfg.failed.record(info, newDigest, result.Drift, err)
 		log.Printf("container %s: error updating: %v", info.Name, err)
 		return result
 	}
 
+	cfg.failed.forget(info.Name)
 	result.Updated = true
 	return result
 }
@@ -225,12 +230,11 @@ func checkAndUpdateBuild(ctx context.Context, cli DockerClient, runner composeRu
 	result.OldRef = oldBase
 
 	if newBase == "" {
+		status := "base image up-to-date (digest match)"
 		if verified {
-			log.Printf("container %s: image up to date with base %s (base layers verified)", info.Name, shortID(oldBase))
-		} else {
-			log.Printf("container %s: base image up-to-date (digest match)", info.Name)
+			status = fmt.Sprintf("image up to date with base %s (base layers verified)", shortID(oldBase))
 		}
-		return result
+		return cfg.failed.upToDate(ctx, cli, info, oldBase, status, result)
 	}
 
 	result.NewRef = newBase
@@ -242,6 +246,10 @@ func checkAndUpdateBuild(ctx context.Context, cli DockerClient, runner composeRu
 		log.Printf("container %s: image built from stale base; rebuilding (%s -> %s)", info.Name, from, shortID(newBase))
 	} else {
 		log.Printf("container %s: base image update detected (%s -> %s)", info.Name, shortID(oldBase), shortID(newBase))
+	}
+
+	if cfg.failed.hold(info, newBase, &result) {
+		return result
 	}
 
 	if reason := preCheckRefuses(ctx, cli, info); reason != "" {
@@ -261,10 +269,12 @@ func checkAndUpdateBuild(ctx context.Context, cli DockerClient, runner composeRu
 	changed, err := rebuildAndRecreate(ctx, cli, runner, info, newBase, verified)
 	if err != nil {
 		result.Error = err
+		cfg.failed.record(info, newBase, result.Drift, err)
 		log.Printf("container %s: error rebuilding: %v", info.Name, err)
 		return result
 	}
 
+	cfg.failed.forget(info.Name)
 	// A cache-hit rebuild (identical image ID) is not a churn-worthy update.
 	result.Updated = true
 	_ = changed
@@ -335,6 +345,8 @@ func updateContainer(ctx context.Context, cli DockerClient, runner composeRunner
 // may be nil.
 func runLoop(ctx context.Context, cli DockerClient, cfg Config, sigCh <-chan os.Signal, resolveAuth AuthResolver, store *Store, trigger <-chan struct{}, force <-chan string) {
 	log.Printf("starting docker-updater (interval=%s, label=%s, dry_run=%v)", cfg.Interval, cfg.Label, cfg.DryRun)
+
+	cfg.failed = newFailedImages()
 
 	ticker := time.NewTicker(cfg.Interval)
 	defer ticker.Stop()

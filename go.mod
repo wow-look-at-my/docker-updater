@@ -42,3 +42,5 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	gotest.tools/v3 v3.5.2 // indirect
 )
+
+godebug requires-go-toolchain=1 // upstream go cannot build this module: run go-toolchain

@@ -27,6 +27,8 @@ type composeRunner interface {
 	Up(ctx context.Context, t composeTarget) error
 	// UpNoDeps runs `docker compose <target> up -d --no-deps <service>`.
 	UpNoDeps(ctx context.Context, t composeTarget) error
+	// UpNoDepsNoPull is UpNoDeps with `--pull never`, which overrides the file's pull_policy.
+	UpNoDepsNoPull(ctx context.Context, t composeTarget) error
 	// ConfigHash runs `docker compose <target> config --hash <service>`.
 	ConfigHash(ctx context.Context, t composeTarget) (string, error)
 	// CreateRequest returns the container create request `docker compose <target> up` would send for the service now.
@@ -65,6 +67,10 @@ func (execComposeRunner) Up(ctx context.Context, t composeTarget) error {
 
 func (execComposeRunner) UpNoDeps(ctx context.Context, t composeTarget) error {
 	return t.run(ctx, "up", "-d", "--no-deps", t.Service)
+}
+
+func (execComposeRunner) UpNoDepsNoPull(ctx context.Context, t composeTarget) error {
+	return t.run(ctx, "up", "-d", "--no-deps", "--pull", "never", t.Service)
 }
 
 // run pre-flights the compose files, then execs `docker compose <args>`.
@@ -426,7 +432,7 @@ func recordBuiltBase(info ContainerInfo, baseDigest string) {
 //
 // verifyPrefix is true when the rebuild was triggered by the layer-prefix check. In that case a completed rebuild whose image STILL does not extend the base proves the build is prefix-incapable. The service is switched to digest tracking so the layer check cannot rebuild it in a loop.
 //
-// It honors the post-update health check by polling the recreated container; rolling back is delegated to compose (re-running up -d with the prior image is not generically possible here; instead we report a health failure).
+// It honors the post-update health check by polling the recreated container. A failure goes back to the image the service ran before the rebuild, through rollBack.
 func rebuildAndRecreate(ctx context.Context, cli DockerClient, runner composeRunner, info ContainerInfo, newBase string, verifyPrefix bool) (changed bool, err error) {
 	target := composeTargetFor(info)
 	if len(target.ConfigFiles) == 0 {
@@ -438,6 +444,10 @@ func rebuildAndRecreate(ctx context.Context, cli DockerClient, runner composeRun
 
 	// Pin, before the rebuild, the image the container runs and the reference it was created.
 	runningID, derivedRef := serviceContainerState(ctx, cli, info)
+	old, err := cli.ContainerInspect(ctx, info.ID)
+	if err != nil {
+		return false, fmt.Errorf("inspecting container %s: %w", info.Name, err)
+	}
 
 	log.Printf("container %s: rebuilding service %s (base %s changed)", info.Name, info.ComposeService, shortID(newBase))
 	if err := runner.Build(ctx, target); err != nil {
@@ -459,7 +469,11 @@ func rebuildAndRecreate(ctx context.Context, cli DockerClient, runner composeRun
 
 	log.Printf("container %s: recreating service %s on rebuilt image", info.Name, info.ComposeService)
 	if err := runner.Up(ctx, target); err != nil {
-		return false, fmt.Errorf("recreating %s: %w", info.ComposeService, err)
+		cause := fmt.Errorf("recreating %s: %w", info.ComposeService, err)
+		if containerUnchanged(ctx, cli, info.ID, runningID) {
+			return false, cause
+		}
+		return true, rollBack(ctx, cli, runner, info, old, cause)
 	}
 
 	// Post-update health gate: compose recreated the container under the same
@@ -467,7 +481,7 @@ func rebuildAndRecreate(ctx context.Context, cli DockerClient, runner composeRun
 	// stays running).
 	if newID := currentServiceContainerID(ctx, cli, info); newID != "" {
 		if herr := waitPostUpdateHealthy(ctx, cli, newID, info); herr != nil {
-			return true, fmt.Errorf("container %s rebuilt but not healthy: %w", info.Name, herr)
+			return true, rollBack(ctx, cli, runner, info, old, fmt.Errorf("container %s rebuilt but not healthy: %w", info.Name, herr))
 		}
 	}
 

@@ -88,7 +88,9 @@ type UpdateResult struct {
 	DryRun      bool
 	Skipped     bool
 	SkipReason  string
-	Pulled      bool // a registry pull was performed during this check
+	// Held marks Error as a repeat: the available image already failed, and is not tried again.
+	Held   bool
+	Pulled bool // a registry pull was performed during this check
 	// Warnings are operator-actionable notes about how this container is configured.
 	Warnings []string
 	// Drift is set when a compose-managed container no longer matches its compose file, or when the comparison failed.

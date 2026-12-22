@@ -34,6 +34,9 @@ type fakeComposeRunner struct {
 	upNoDepsProjects []string
 	buildTargets     []composeTarget
 	onUpNoDeps       func() // hook to mutate fixture state between converge attempts
+	onUp             func()
+	// upNoDepsNoPull answers the rollback's converge. nil answers with upNoDepsErr.
+	upNoDepsNoPull func() error
 
 	// ConfigHash answers with configHash or configHashErr, and records each target.
 	configHash        string
@@ -65,7 +68,17 @@ func (f *fakeComposeRunner) Build(_ context.Context, t composeTarget) error {
 
 func (f *fakeComposeRunner) Up(_ context.Context, _ composeTarget) error {
 	f.upCalls++
+	if f.onUp != nil {
+		f.onUp()
+	}
 	return f.upErr
+}
+
+func (f *fakeComposeRunner) UpNoDepsNoPull(_ context.Context, _ composeTarget) error {
+	if f.upNoDepsNoPull != nil {
+		return f.upNoDepsNoPull()
+	}
+	return f.upNoDepsErr
 }
 
 func (f *fakeComposeRunner) UpNoDeps(_ context.Context, t composeTarget) error {

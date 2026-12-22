@@ -32,6 +32,9 @@ type Config struct {
 
 	// GitHubWebhookPackages optionally scopes which packages trigger a check.
 	GitHubWebhookPackages []string
+
+	// failed holds back images whose update already failed. nil holds back nothing.
+	failed *failedImages
 }
 
 func loadConfig() (Config, error) {

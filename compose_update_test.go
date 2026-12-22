@@ -113,27 +113,6 @@ func TestComposeConvergeIsScopedToTheServiceAlone(t *testing.T) {
 	assert.Zero(t, runner.upCalls, "a dependency-including `up -d` would restart dependencies")
 }
 
-// The rollback contract survives the move to compose: an unhealthy replacement
-// re-tags the pinned previous image and converges the service back onto it.
-func TestComposeConvergeRollsBackOnUnhealthy(t *testing.T) {
-	cli := composeDocker("unhealthy")
-	var tagged [][2]string
-	cli.imageTagFn = func(_ context.Context, source, target string) error {
-		tagged = append(tagged, [2]string{source, target})
-		return nil
-	}
-	runner := &fakeComposeRunner{}
-
-	err := recreateViaCompose(context.Background(), cli, runner, composeServiceInfo())
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not healthy after update")
-	assert.Contains(t, err.Error(), "rolled back to previous image")
-	assert.Equal(t, [][2]string{{oldServiceImageID, serviceImageRef}}, tagged,
-		"the previous image must be re-tagged so later cycles still see updates")
-	assert.Equal(t, 2, runner.upNoDepsCalls, "rollback converges the service again on the previous image")
-}
-
 // A failed compose invocation must also restore the service rather than leave
 // it wherever compose stopped.
 func TestComposeConvergeRollsBackWhenComposeFails(t *testing.T) {

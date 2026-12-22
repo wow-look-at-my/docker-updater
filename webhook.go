@@ -19,7 +19,8 @@ func sendWebhookNotifications(cfg Config, results []UpdateResult) {
 
 	var notable []UpdateResult
 	for _, r := range results {
-		if r.Updated || r.Error != nil || r.Skipped {
+		// The failure that caused a hold was already sent. Its repeats are not news.
+		if !r.Held && (r.Updated || r.Error != nil || r.Skipped) {
 			notable = append(notable, r)
 		}
 	}

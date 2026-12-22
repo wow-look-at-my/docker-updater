@@ -21,7 +21,7 @@ func composeManaged(info ContainerInfo) bool {
 //
 // --no-deps keeps the convergence scoped to the service. Recreating a dependency (a docker-in-docker daemon holding live containers, a database) merely because a sibling service took a new image would destroy state the update never intended to touch.
 //
-// The rollback contract of the raw-API path is preserved. The image is pinned by content ID before compose tears anything down. Any failure afterwards re-tags that image and converges the service back onto it. A failed update never leaves the service down.
+// The rollback contract of the raw-API path is preserved. The container's whole inspect is kept before compose tears anything down. Any failure afterwards goes through rollBack, which proves the previous image is running and healthy before it says so.
 func recreateViaCompose(ctx context.Context, cli DockerClient, runner composeRunner, info ContainerInfo) error {
 	target := composeTargetFor(info)
 	if len(target.ConfigFiles) == 0 || target.Service == "" {
@@ -33,32 +33,8 @@ func recreateViaCompose(ctx context.Context, cli DockerClient, runner composeRun
 	if err != nil {
 		return fmt.Errorf("inspecting container %s: %w", info.Name, err)
 	}
-	oldImageID := inspect.Image
-	oldImageRef := ""
-	if inspect.Config != nil {
-		oldImageRef = inspect.Config.Image
-	}
-
-	rollback := func(cause error) error {
-		// Cancel-proof: a shutdown mid-update must not strand the service.
-		rctx := context.WithoutCancel(ctx)
-		if oldImageID == "" {
-			return fmt.Errorf("%w; ROLLBACK FAILED, %s may be down: previous image unknown", cause, info.Name)
-		}
-		// Re-tag rather than pinning the bare ID. Compose resolves the
-		// service's image reference from the file, and a digest-pinned or
-		// ID-only reference would never see updates again.
-		if hasRepository(oldImageRef) {
-			if err := cli.ImageTag(rctx, oldImageID, oldImageRef); err != nil {
-				return fmt.Errorf("%w; ROLLBACK FAILED, %s may be down: re-tagging %s as %s: %v",
-					cause, info.Name, shortID(oldImageID), oldImageRef, err)
-			}
-		}
-		if err := runner.UpNoDeps(rctx, target); err != nil {
-			return fmt.Errorf("%w; ROLLBACK FAILED, %s may be down: compose up: %v", cause, info.Name, err)
-		}
-		log.Printf("container %s: rolled back to previous image %s", info.Name, shortID(oldImageID))
-		return fmt.Errorf("%w; rolled back to previous image %s", cause, shortID(oldImageID))
+	if inspect.ContainerJSONBase == nil {
+		return fmt.Errorf("the inspect of container %s is empty", info.Name)
 	}
 
 	log.Printf("container %s: recreating compose service %s (image %s)", info.Name, info.ComposeService, info.Image)
@@ -66,18 +42,18 @@ func recreateViaCompose(ctx context.Context, cli DockerClient, runner composeRun
 		cause := fmt.Errorf("recreating service %s: %w", info.ComposeService, err)
 		// Compose that failed before replacing anything -- an unreadable compose
 		// file, an invalid config -- leaves the container running on the image.
-		if containerUnchanged(ctx, cli, info.ID, oldImageID) {
-			log.Printf("container %s: compose failed before touching the container; still running on %s", info.Name, shortID(oldImageID))
+		if containerUnchanged(ctx, cli, info.ID, inspect.Image) {
+			log.Printf("container %s: compose failed before touching the container; still running on %s", info.Name, shortID(inspect.Image))
 			return cause
 		}
-		return rollback(cause)
+		return rollBack(ctx, cli, runner, info, inspect, cause)
 	}
 
 	// Compose replaced the container, so the ID is gone; re-find the service's current container before gating on health.
 	newID := currentServiceContainerID(ctx, cli, info)
 	if err := waitPostUpdateHealthy(ctx, cli, newID, info); err != nil {
 		log.Printf("container %s: post-update health check failed (%s), rolling back: %v", info.Name, shortID(newID), err)
-		return rollback(fmt.Errorf("container %s not healthy after update: %w", info.Name, err))
+		return rollBack(ctx, cli, runner, info, inspect, fmt.Errorf("container %s not healthy after update: %w", info.Name, err))
 	}
 
 	log.Printf("container %s updated and healthy via compose (%s)", info.Name, shortID(newID))

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -80,13 +81,13 @@ func recreateContainer(ctx context.Context, cli DockerClient, info ContainerInfo
 	rollback := func(failedID string, cause error) error {
 		rctx := context.WithoutCancel(ctx)
 		if oldImageID == "" {
-			return fmt.Errorf("%w; ROLLBACK FAILED, %s is down: previous image unknown", cause, info.Name)
+			return rollbackFailed(info, cause, errors.New("previous image unknown"))
 		}
 		if failedID != "" {
 			// Best-effort stop; the failed container may already have exited.
 			cli.ContainerStop(rctx, failedID, container.StopOptions{})
 			if err := cli.ContainerRemove(rctx, failedID, container.RemoveOptions{}); err != nil {
-				return fmt.Errorf("%w; ROLLBACK FAILED, %s is down: removing failed container: %v", cause, info.Name, err)
+				return rollbackFailed(info, cause, fmt.Errorf("removing failed container: %w", err))
 			}
 		}
 
@@ -103,13 +104,16 @@ func recreateContainer(ctx context.Context, cli DockerClient, info ContainerInfo
 
 		restored, err := cli.ContainerCreate(rctx, config, hostConfig, networkingConfig, nil, info.Name)
 		if err != nil {
-			return fmt.Errorf("%w; ROLLBACK FAILED, %s is down: recreating previous container: %v", cause, info.Name, err)
+			return rollbackFailed(info, cause, fmt.Errorf("recreating previous container: %w", err))
 		}
 		if err := cli.ContainerStart(rctx, restored.ID, container.StartOptions{}); err != nil {
-			return fmt.Errorf("%w; ROLLBACK FAILED, %s is down: starting previous container: %v", cause, info.Name, err)
+			return rollbackFailed(info, cause, fmt.Errorf("starting previous container: %w", err))
+		}
+		if err := verifyRestored(rctx, cli, info, restored.ID, oldImageID); err != nil {
+			return rollbackFailed(info, cause, err)
 		}
 		log.Printf("container %s: rolled back to previous image %s (%s)", info.Name, shortID(oldImageID), shortID(restored.ID))
-		return fmt.Errorf("%w; rolled back to previous image %s", cause, shortID(oldImageID))
+		return &failedImageError{fmt.Errorf("%w; rolled back to previous image %s", cause, shortID(oldImageID))}
 	}
 
 	// Create and start the new container. failedID is carried out of the attempt.

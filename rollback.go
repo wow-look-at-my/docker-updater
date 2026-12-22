@@ -13,6 +13,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/api/types/network"
+	"github.com/wow-look-at-my/go-containers/set"
 )
 
 // failedSuffix names a failed container while its replacement is created.
@@ -226,17 +227,17 @@ func savedConfig(old types.ContainerJSON, ref string) (*container.Config, *conta
 	}
 
 	// An anonymous volume is only in Mounts. Without it the container starts on an empty one.
-	declared := map[string]bool{}
+	declared := set.New[string]()
 	for _, b := range hostConfig.Binds {
 		if parts := strings.Split(b, ":"); len(parts) > 1 {
-			declared[parts[1]] = true
+			declared.Add(parts[1])
 		}
 	}
 	for _, m := range hostConfig.Mounts {
-		declared[m.Target] = true
+		declared.Add(m.Target)
 	}
 	for _, m := range old.Mounts {
-		if m.Type == mount.TypeVolume && m.Name != "" && !declared[m.Destination] {
+		if m.Type == mount.TypeVolume && m.Name != "" && !declared.Contains(m.Destination) {
 			hostConfig.Mounts = append(hostConfig.Mounts, mount.Mount{
 				Type: mount.TypeVolume, Source: m.Name, Target: m.Destination, ReadOnly: !m.RW,
 			})

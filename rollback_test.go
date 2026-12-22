@@ -22,6 +22,7 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wow-look-at-my/go-containers/set"
 )
 
 var (
@@ -47,7 +48,7 @@ type fakeHost struct {
 	registry   string
 	local      string
 	pullAlways bool
-	broken     map[string]bool
+	broken     set.Set[string]
 	containers map[string]*hostContainer
 	next       int
 
@@ -61,7 +62,7 @@ type fakeHost struct {
 func newFakeHost() *fakeHost {
 	return &fakeHost{
 		registry: badImage, local: goodImage, pullAlways: true,
-		broken: map[string]bool{badImage: true},
+		broken: set.Of(badImage),
 		containers: map[string]*hostContainer{oldServiceContainerID: {
 			name: "claude-host-server", image: goodImage, running: true,
 			config: &container.Config{Image: serviceImageRef, Labels: serviceLabels(), Env: []string{"OLD=1"}},
@@ -143,7 +144,7 @@ func (h *fakeHost) client() *mockDocker {
 				return types.ContainerJSON{}, errors.New("no such container: " + id)
 			}
 			health := "healthy"
-			if h.broken[c.image] {
+			if h.broken.Contains(c.image) {
 				health = "unhealthy"
 			}
 			return types.ContainerJSON{
@@ -271,7 +272,7 @@ func TestRollbackFallsBackToTheSavedConfig(t *testing.T) {
 // A rollback that did not bring a healthy container back must never say it did.
 func TestRollbackThatFailsSaysSo(t *testing.T) {
 	h := newFakeHost()
-	h.broken[goodImage] = true
+	h.broken.Add(goodImage)
 
 	err := recreateViaCompose(context.Background(), h.client(), h.runner(), composeServiceInfo())
 
@@ -396,7 +397,7 @@ func TestBrokenNewestImageIsNotUpToDate(t *testing.T) {
 	assert.NoError(t, h.cycle(t, cfg, func(i *ContainerInfo) { i.ComposeRecreateQueued = true }).Error,
 		"an error here would block the operator's queued recreate")
 
-	h.broken = map[string]bool{}
+	h.broken.Clear()
 	assert.NoError(t, h.cycle(t, cfg, nil).Error, "a container that recovered is up to date")
 }
 
